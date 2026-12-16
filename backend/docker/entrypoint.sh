@@ -51,7 +51,9 @@ fi
 echo "Running database migrations and idempotent seeding..."
 php artisan migrate --force --no-interaction
 php artisan db:seed --force --no-interaction
-php artisan config:clear
+php artisan config:cache
+php artisan route:cache
+php artisan view:cache
 
 APP_PORT="${PORT:-8000}"
 sed -i "s/listen [0-9]\+ default_server;/listen ${APP_PORT} default_server;/" /etc/nginx/http.d/default.conf

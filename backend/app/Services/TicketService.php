@@ -2,9 +2,9 @@
 
 namespace App\Services;
 
-use App\Models\IntegrationLog;
 use App\Models\Ticket;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 class TicketService
@@ -45,12 +45,22 @@ class TicketService
 
     public function getStats(): array
     {
+        $row = DB::selectOne("
+            SELECT
+                COUNT(*) AS total_tickets,
+                COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS pending_tickets,
+                COALESCE(SUM(CASE WHEN status = ? THEN 1 ELSE 0 END), 0) AS scanned_in_tickets,
+                (SELECT COUNT(*) FROM integration_logs WHERE status = 'SUCCESS') AS integration_success,
+                (SELECT COUNT(*) FROM integration_logs WHERE status = 'FAILED') AS integration_failed
+            FROM tickets
+        ", [Ticket::STATUS_PENDING, Ticket::STATUS_SCANNED_IN]);
+
         return [
-            'total_tickets' => Ticket::count(),
-            'pending_tickets' => Ticket::where('status', Ticket::STATUS_PENDING)->count(),
-            'scanned_in_tickets' => Ticket::where('status', Ticket::STATUS_SCANNED_IN)->count(),
-            'integration_success' => IntegrationLog::where('status', IntegrationLog::STATUS_SUCCESS)->count(),
-            'integration_failed' => IntegrationLog::where('status', IntegrationLog::STATUS_FAILED)->count(),
+            'total_tickets' => (int) ($row->total_tickets ?? 0),
+            'pending_tickets' => (int) ($row->pending_tickets ?? 0),
+            'scanned_in_tickets' => (int) ($row->scanned_in_tickets ?? 0),
+            'integration_success' => (int) ($row->integration_success ?? 0),
+            'integration_failed' => (int) ($row->integration_failed ?? 0),
         ];
     }
 
