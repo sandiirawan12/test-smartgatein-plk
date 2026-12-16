@@ -1,0 +1,123 @@
+{
+  "info": {
+    "name": "Smart Gate-In TPS API",
+    "description": "Koleksi Postman untuk Smart Gate-In TPS: Manajemen Tiket, Gate Scan Anti Double-Scan, PDF Gate Pass QR, Integration Logs, dan Mock Endpoints.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8000",
+      "type": "string"
+    },
+    {
+      "key": "ticketCode",
+      "value": "SGI-20261215-K4P8M1",
+      "type": "string"
+    },
+    {
+      "key": "ticketId",
+      "value": "1",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/health"
+      }
+    },
+    {
+      "name": "Create Ticket (POST /api/tickets)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "const json = pm.response.json();",
+              "if (json && json.data) {",
+              "  pm.collectionVariables.set('ticketCode', json.data.ticket_code);",
+              "  pm.collectionVariables.set('ticketId', String(json.data.id));",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Accept", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"container_number\": \"MSCU9081723\",\n  \"plate_number\": \"B 9124 UYX\",\n  \"driver_name\": \"Budi Santoso\",\n  \"cargo_type\": \"FCL 40FT\",\n  \"notes\": \"Bongkar muat Blok A\"\n}"
+        },
+        "url": "{{baseUrl}}/api/tickets"
+      }
+    },
+    {
+      "name": "List Tickets (GET /api/tickets)",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": {
+          "raw": "{{baseUrl}}/api/tickets?status=PENDING&per_page=10",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "tickets"],
+          "query": [
+            { "key": "status", "value": "PENDING" },
+            { "key": "per_page", "value": "10" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Ticket Detail (GET /api/tickets/{id})",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/tickets/{{ticketId}}"
+      }
+    },
+    {
+      "name": "Download Gate Pass PDF (GET /api/tickets/{id}/gate-pass)",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/tickets/{{ticketId}}/gate-pass"
+      }
+    },
+    {
+      "name": "Scan Gate-In (POST /api/gate/scan)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Accept", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"ticket_code\": \"{{ticketCode}}\",\n  \"gate_lane\": \"GATE-IN-01\"\n}"
+        },
+        "url": "{{baseUrl}}/api/gate/scan"
+      }
+    },
+    {
+      "name": "List Integration Logs (GET /api/integration-logs)",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Accept", "value": "application/json" }],
+        "url": {
+          "raw": "{{baseUrl}}/api/integration-logs?per_page=15",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "integration-logs"],
+          "query": [{ "key": "per_page", "value": "15" }]
+        }
+      }
+    }
+  ]
+}
