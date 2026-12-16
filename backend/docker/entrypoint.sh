@@ -53,6 +53,9 @@ php artisan migrate --force --no-interaction
 php artisan db:seed --force --no-interaction
 php artisan config:clear
 
-echo "Starting PHP-FPM and Nginx on :8000..."
+APP_PORT="${PORT:-8000}"
+sed -i "s/listen [0-9]\+ default_server;/listen ${APP_PORT} default_server;/" /etc/nginx/http.d/default.conf
+
+echo "Starting PHP-FPM and Nginx on :${APP_PORT}..."
 php-fpm -D
 exec nginx -g "daemon off;"
