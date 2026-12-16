@@ -1,4 +1,4 @@
-const CACHE_NAME = "smart-gate-in-shell-v3";
+const CACHE_NAME = "smart-gate-in-shell-v4";
 const OFFLINE_URL = "/offline";
 
 const PRECACHE_ASSETS = [

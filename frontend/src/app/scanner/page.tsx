@@ -100,16 +100,22 @@ function ScannerContent() {
   const [cameras, setCameras] = useState<Array<{ id: string; label: string }>>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>("");
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraNotice, setCameraNotice] = useState<string | null>(null);
   const [fileScanning, setFileScanning] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const scanningRef = useRef(false);
   const qrScannerRef = useRef<{
     stop: () => Promise<void>;
     clear: () => void;
     isScanning?: boolean;
   } | null>(null);
-  const lastCameraCodeRef = useRef<{ code: string; at: number }>({
+  const lastCameraFrameRef = useRef<{ code: string; lastSeenAt: number }>({
+    code: "",
+    lastSeenAt: 0,
+  });
+  const lastKeyboardSubmitRef = useRef<{ code: string; at: number }>({
     code: "",
     at: 0,
   });
@@ -144,8 +150,9 @@ function ScannerContent() {
   const executeScan = useCallback(
     async (rawCode: string, method: ScanMethod = "KEYBOARD") => {
       const normalized = rawCode.trim().toUpperCase();
-      if (!normalized) return;
+      if (!normalized || scanningRef.current) return;
 
+      scanningRef.current = true;
       setScanning(true);
       const nowStr = formatJamWib();
 
@@ -175,6 +182,9 @@ function ScannerContent() {
             ticket: body.data.ticket,
             timestamp: nowStr,
           });
+          if (method === "CAMERA") {
+            setCameraNotice(`Berhasil masuk: ${normalized}. Jauhkan QR sejenak jika ingin tes scan ulang.`);
+          }
           setTicketCode("");
           loadPendingTickets();
         } else if (status === 409 || body.code === "ALREADY_SCANNED") {
@@ -184,12 +194,18 @@ function ScannerContent() {
             ticket: body.data?.ticket,
             timestamp: nowStr,
           });
+          if (method === "CAMERA") {
+            setCameraNotice(`Ditolak: Barcode ${normalized} sudah digunakan.`);
+          }
         } else {
           setFeedback({
             kind: "rejected",
             message: body.message || "Pemindaian ditolak.",
             timestamp: nowStr,
           });
+          if (method === "CAMERA") {
+            setCameraNotice(`Ditolak: ${body.message || "Barcode tidak valid."}`);
+          }
         }
       } catch {
         setFeedback({
@@ -198,6 +214,13 @@ function ScannerContent() {
           timestamp: nowStr,
         });
       } finally {
+        if (method === "CAMERA") {
+          lastCameraFrameRef.current = {
+            code: normalized,
+            lastSeenAt: Date.now(),
+          };
+        }
+        scanningRef.current = false;
         setScanning(false);
         inputRef.current?.focus();
       }
@@ -205,9 +228,25 @@ function ScannerContent() {
     [gateLane, loadPendingTickets]
   );
 
+  const executeScanRef = useRef(executeScan);
+  useEffect(() => {
+    executeScanRef.current = executeScan;
+  }, [executeScan]);
+
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    executeScan(ticketCode, "KEYBOARD");
+    const normalized = ticketCode.trim().toUpperCase();
+    if (!normalized || scanningRef.current) return;
+
+    const now = Date.now();
+    if (
+      normalized === lastKeyboardSubmitRef.current.code &&
+      now - lastKeyboardSubmitRef.current.at < 800
+    ) {
+      return;
+    }
+    lastKeyboardSubmitRef.current = { code: normalized, at: now };
+    executeScan(normalized, "KEYBOARD");
   };
 
   const stopCamera = useCallback(async () => {
@@ -224,6 +263,8 @@ function ScannerContent() {
     }
     setCameraActive(false);
     setCameraStarting(false);
+    setCameraNotice(null);
+    lastCameraFrameRef.current = { code: "", lastSeenAt: 0 };
   }, []);
 
   const startCamera = async (overrideCameraId?: string) => {
@@ -283,16 +324,31 @@ function ScannerContent() {
       };
 
       const onDecoded = (decodedText: string) => {
+        const normalized = decodedText.trim().toUpperCase();
+        if (!normalized) return;
+
         const now = Date.now();
-        if (
-          decodedText === lastCameraCodeRef.current.code &&
-          now - lastCameraCodeRef.current.at < 2500
-        ) {
+
+        // While request is in-flight, keep refreshing lastSeenAt so steady paper doesn't queue a duplicate scan
+        if (scanningRef.current) {
+          if (normalized === lastCameraFrameRef.current.code) {
+            lastCameraFrameRef.current.lastSeenAt = now;
+          }
           return;
         }
-        lastCameraCodeRef.current = { code: decodedText, at: now };
-        setTicketCode(decodedText);
-        executeScan(decodedText, "CAMERA");
+
+        // Ignore consecutive frames of the same QR still held continuously in front of the lens
+        if (
+          normalized === lastCameraFrameRef.current.code &&
+          now - lastCameraFrameRef.current.lastSeenAt < 1200
+        ) {
+          lastCameraFrameRef.current.lastSeenAt = now;
+          return;
+        }
+
+        lastCameraFrameRef.current = { code: normalized, lastSeenAt: now };
+        setTicketCode(normalized);
+        executeScanRef.current(normalized, "CAMERA");
       };
 
       const cameraTarget: string | MediaTrackConstraints = preferredCamera
@@ -547,6 +603,20 @@ function ScannerContent() {
               </div>
             )}
 
+            {cameraActive && cameraNotice && (
+              <div
+                className={`rounded-xl border p-3 text-xs font-medium ${
+                  feedback.kind === "already_scanned"
+                    ? "border-amber-300 bg-amber-50 text-amber-900"
+                    : feedback.kind === "rejected"
+                    ? "border-rose-300 bg-rose-50 text-rose-900"
+                    : "border-emerald-300 bg-emerald-50 text-emerald-900"
+                }`}
+              >
+                {cameraNotice}
+              </div>
+            )}
+
             <div className="relative min-h-[240px] w-full overflow-hidden rounded-xl border border-dashed border-slate-300 bg-slate-950">
               <div id="qr-reader-region" className="w-full" />
               {!cameraActive && (
@@ -639,7 +709,7 @@ function ScannerContent() {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="rounded-full bg-amber-600 px-2.5 py-0.5 text-xs font-bold text-white">
-                          DITOLAK &bull; SUDAH DIPINDAI
+                          DITOLAK &bull; BARCODE SUDAH DIGUNAKAN
                         </span>
                         {feedback.ticket?.scan_method && (
                           <ScanMethodBadge method={feedback.ticket.scan_method} />
