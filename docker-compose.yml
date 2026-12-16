@@ -1,0 +1,122 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: smartgate-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-smart_gate_in}
+      POSTGRES_USER: ${POSTGRES_USER:-smartgate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smartgate_secret}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-smartgate} -d ${POSTGRES_DB:-smart_gate_in}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    container_name: smartgate-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: smartgate-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      APP_NAME: "Smart Gate-In TPS"
+      APP_ENV: local
+      APP_KEY: ${APP_KEY:-base64:NHW7s8AL9Y97rZVG368e/3tzgCdcwdk4lVD0O6W/Tpg=}
+      APP_DEBUG: ${APP_DEBUG:-true}
+      APP_URL: http://localhost:8000
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: ${POSTGRES_DB:-smart_gate_in}
+      DB_USERNAME: ${POSTGRES_USER:-smartgate}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-smartgate_secret}
+      CACHE_STORE: redis
+      QUEUE_CONNECTION: redis
+      SMARTGATE_QUEUE_CONNECTION: redis
+      REDIS_CLIENT: predis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      COARRI_WEBHOOK_URL: http://backend:8000/api/mock/coarri
+      BARRIER_GATE_URL: http://backend:8000/api/mock/barrier-gate
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8000/api/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
+
+  queue-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: smartgate-queue-worker
+    restart: unless-stopped
+    command: ["worker"]
+    environment:
+      APP_NAME: "Smart Gate-In TPS"
+      APP_ENV: local
+      APP_KEY: ${APP_KEY:-base64:NHW7s8AL9Y97rZVG368e/3tzgCdcwdk4lVD0O6W/Tpg=}
+      APP_DEBUG: ${APP_DEBUG:-true}
+      DB_CONNECTION: pgsql
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_DATABASE: ${POSTGRES_DB:-smart_gate_in}
+      DB_USERNAME: ${POSTGRES_USER:-smartgate}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-smartgate_secret}
+      CACHE_STORE: redis
+      QUEUE_CONNECTION: redis
+      SMARTGATE_QUEUE_CONNECTION: redis
+      REDIS_CLIENT: predis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      COARRI_WEBHOOK_URL: http://backend:8000/api/mock/coarri
+      BARRIER_GATE_URL: http://backend:8000/api/mock/barrier-gate
+    depends_on:
+      backend:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: smartgate-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  pgdata:
