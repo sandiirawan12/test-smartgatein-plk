@@ -1,220 +1,101 @@
 # Smart Gate-In TPS
 
-Sistem pencatatan dan validasi penerimaan kontainer pada gerbang masuk Tempat Penimbunan Sementara (TPS). Proyek ini mencakup REST API Laravel dengan pessimistic row locking untuk mencegah double-scan, queue worker berbasis Redis untuk pengiriman laporan Coarri serta pemicu barrier gate, generator PDF Gate Pass ber-QR Code, dan antarmuka web Next.js yang dapat di-install sebagai PWA.
+Aplikasi simulasi penerimaan muatan/kontainer di gerbang masuk TPS menggunakan Laravel (API + Redis Queue), PostgreSQL, dan Next.js (PWA).
 
-## Arsitektur
+## Stack
 
-```
-[Next.js PWA :3000]
-       |  (/api/* runtime proxy)
-       v
-[Laravel API - Nginx + PHP-FPM :8000]
-       |---> [PostgreSQL 16 :5433->5432]  (DB::transaction + lockForUpdate)
-       |---> [Redis 7 :6379]              (afterCommit job dispatch)
-                   |
-                   v
-           [Laravel Queue Worker]
-             |--> POST /api/mock/coarri (retry & backoff)
-             |--> POST /api/mock/barrier-gate
-```
+- **Backend**: Laravel 13 (PHP 8.4 FPM + Nginx), PostgreSQL 16, Redis 7
+- **PDF & QR**: `barryvdh/laravel-dompdf` + `chillerlan/php-qrcode`
+- **Frontend**: Next.js 16 + Tailwind CSS + PWA (`manifest.json` & `sw.js`) + `html5-qrcode` + `pdfjs-dist`
 
-### Struktur Backend
-- `app/Http/Requests/`: validasi dan normalisasi payload (`StoreTicketRequest`, `ScanGateRequest`).
-- `app/Services/`: logika bisnis utama (`TicketService`, `GateScanService`, `GatePassPdfService`).
-- `app/Jobs/`: pemrosesan asinkron ke Redis (`AbstractGateIntegrationJob`, `SendCoarriWebhookJob`, `TriggerBarrierGateJob`) dengan 3x percobaan dan backoff `[2, 5, 10]` detik.
-- `app/Support/ApiResponse.php`: format respons JSON yang seragam.
+## Cara Menjalankan
 
-## Menjalankan Aplikasi
-
-Pastikan Docker dan Docker Compose sudah berjalan, lalu jalankan:
+Pastikan Docker sudah aktif, lalu jalankan dari root folder:
 
 ```bash
 docker compose up --build
 ```
 
-Layanan yang aktif:
-- Frontend (Next.js + PWA): `http://localhost:3000`
-- Backend API (Nginx + PHP-FPM): `http://localhost:8000`
-- PostgreSQL 16: `localhost:5433` (database `smart_gate_in`, user `smartgate`, password `smartgate_secret`)
-- Redis 7: `localhost:6379`
-- Queue Worker: berjalan otomatis di background (`queue:work redis`)
+Setelah seluruh container berjalan:
+- **Web App (Dashboard, Scanner, Log)**: `http://localhost:3000`
+- **Backend API**: `http://localhost:8000`
+- **PostgreSQL**: `localhost:5433` (`db: smart_gate_in`, `user: smartgate`, `pass: smartgate_secret`)
+- **Redis**: `localhost:6379`
 
-Migrasi database dan seeder (`SmartGateSeeder`) dijalankan otomatis saat container `backend` startup jika tabel `tickets` masih kosong.
+Migrasi database dan data awal (`SmartGateSeeder`) otomatis dijalankan saat container `backend` pertama kali naik.
 
-## Data Awal (Seeder)
-
-| Kode Tiket | Kontainer | Status |
-|---|---|---|
-| `SGI-20261215-K4P8M1` | `MSCU8472910` | `PENDING` |
-| `SGI-20261215-R9N2T4` | `TEMU4519083` | `PENDING` |
-| `SGI-20261215-L7W3Q6` | `OOLU7720194` | `PENDING` |
-| `SGI-20261215-C2V6J8` | `MAEU9912345` | `SCANNED_IN` |
-
-## Daftar Endpoint API
+## Daftar Endpoint
 
 Koleksi Postman tersedia di `docs/SmartGateIn.postman_collection.json`.
 
-| Method | Endpoint | Keterangan |
+| Method | Endpoint | Fungsi |
 |---|---|---|
-| `GET` | `/api/health` | Healthcheck API |
-| `POST` | `/api/tickets` | Buat tiket Gate-In baru |
-| `GET` | `/api/tickets` | Daftar tiket (pagination, `?status=`, `?search=`) |
-| `GET` | `/api/tickets/{id}` | Detail tiket berdasarkan ID atau kode tiket |
+| `POST` | `/api/tickets` | Buat tiket baru & generate kode unik |
+| `GET` | `/api/tickets` | List tiket (filter `?status=PENDING\|SCANNED_IN&search=...`) |
+| `GET` | `/api/tickets/{id}` | Detail tiket (ID atau `ticket_code`) |
 | `GET` | `/api/tickets/{id}/gate-pass` | Unduh PDF Gate Pass + QR Code |
-| `POST` | `/api/gate/scan` | Validasi scan gerbang (`lockForUpdate()`) |
-| `GET` | `/api/integration-logs` | Riwayat log webhook Coarri & barrier gate |
-| `POST` | `/api/mock/coarri` | Mock receiver laporan Coarri |
-| `POST` | `/api/mock/barrier-gate` | Mock receiver automatic barrier gate |
+| `POST` | `/api/gate/scan` | Validasi scan masuk (anti double-scan) |
+| `GET` | `/api/integration-logs` | Riwayat pengiriman webhook Coarri & barrier gate |
+| `POST` | `/api/mock/coarri` | Mock endpoint penerima laporan Coarri |
+| `POST` | `/api/mock/barrier-gate` | Mock endpoint automatic barrier gate |
 
 ### Contoh Request & Response
 
-#### `POST /api/tickets`
-Request:
-```json
-{
-  "container_number": "MSCU9081723",
-  "plate_number": "B 9124 UYX",
-  "driver_name": "Budi Santoso",
-  "cargo_type": "FCL 40FT",
-  "notes": "Bongkar muat Blok A"
-}
+Buat tiket (`POST /api/tickets`):
+```bash
+curl -X POST http://localhost:8000/api/tickets \
+  -H "Content-Type: application/json" \
+  -d '{"container_number":"MSCU9081723","plate_number":"B 9124 UYX","driver_name":"Budi Santoso","cargo_type":"FCL 40FT"}'
 ```
-Response (`201 Created`):
+Response (`201`):
 ```json
 {
   "success": true,
   "code": "TICKET_CREATED",
   "message": "Tiket Gate-In berhasil dibuat.",
-  "data": {
-    "id": 5,
-    "ticket_code": "SGI-20261215-K4P8M1",
-    "container_number": "MSCU9081723",
-    "plate_number": "B 9124 UYX",
-    "driver_name": "Budi Santoso",
-    "cargo_type": "FCL 40FT",
-    "status": "PENDING"
-  }
+  "data": { "id": 5, "ticket_code": "SGI-20261215-K4P8M1", "status": "PENDING" }
 }
 ```
 
-#### `GET /api/tickets?status=PENDING&search=MSCU`
-Response (`200 OK`):
-```json
-{
-  "success": true,
-  "code": "TICKETS_FETCHED",
-  "message": "Daftar tiket berhasil diambil.",
-  "data": [
-    {
-      "id": 1,
-      "ticket_code": "SGI-20261215-K4P8M1",
-      "container_number": "MSCU8472910",
-      "plate_number": "B 9124 UYX",
-      "driver_name": "Budi Santoso",
-      "status": "PENDING",
-      "scanned_in_at": null
-    }
-  ],
-  "meta": {
-    "current_page": 1,
-    "last_page": 1,
-    "per_page": 10,
-    "total": 1
-  }
-}
+Scan gerbang (`POST /api/gate/scan`):
+```bash
+curl -X POST http://localhost:8000/api/gate/scan \
+  -H "Content-Type: application/json" \
+  -d '{"ticket_code":"SGI-20261215-K4P8M1","gate_lane":"GATE-IN-01","scan_method":"CAMERA"}'
 ```
-
-#### `POST /api/gate/scan`
-Request:
-```json
-{
-  "ticket_code": "SGI-20261215-K4P8M1",
-  "gate_lane": "GATE-IN-01",
-  "scan_method": "CAMERA"
-}
-```
-Response Berhasil (`200 OK`):
-```json
-{
-  "success": true,
-  "code": "SCANNED_IN",
-  "message": "Gate-In berhasil untuk SGI-20261215-K4P8M1. Palang gerbang & laporan Coarri sedang diproses.",
-  "data": {
-    "ticket": {
-      "id": 1,
-      "ticket_code": "SGI-20261215-K4P8M1",
-      "status": "SCANNED_IN",
-      "gate_lane": "GATE-IN-01",
-      "scan_method": "CAMERA",
-      "scanned_in_at": "2026-12-15T11:12:05.000000Z"
-    }
-  }
-}
-```
-Response Double-Scan (`409 Conflict`):
-```json
-{
-  "success": false,
-  "code": "ALREADY_SCANNED",
-  "message": "Tiket SGI-20261215-K4P8M1 sudah pernah masuk pada 15 Des 2026, 18:12:05 WIB (GATE-IN-01 via CAMERA)."
-}
-```
-
-#### `GET /api/integration-logs`
-Response (`200 OK`):
-```json
-{
-  "success": true,
-  "code": "INTEGRATION_LOGS_FETCHED",
-  "message": "Riwayat log integrasi berhasil diambil.",
-  "data": [
-    {
-      "id": 3,
-      "ticket_id": 1,
-      "service_name": "COARRI_WEBHOOK",
-      "http_status": 200,
-      "status": "SUCCESS",
-      "retry_count": 0
-    }
-  ]
-}
-```
+- Jika valid (`200`): status tiket berubah jadi `SCANNED_IN`, lalu job Coarri & Barrier Gate masuk antrean Redis.
+- Jika di-scan ulang (`409 Conflict`): ditolak dengan code `ALREADY_SCANNED`.
 
 ## Pengujian Concurrency & Queue
 
-### 1. Uji Paralel Anti Double-Scan
-PowerShell (Windows):
+### Uji Paralel Double-Scan
+Skrip di bawah membuat 1 tiket `PENDING`, lalu menembak 10 request `POST /api/gate/scan` secara bersamaan:
+
+Windows (PowerShell):
 ```powershell
 .\scripts\test-concurrency.ps1
 ```
-Bash / Curl (Linux/macOS):
+
+Linux / macOS / Git Bash:
 ```bash
 bash scripts/test-concurrency.sh http://localhost:8000 10
 ```
-Skrip akan membuat 1 tiket baru lalu mengirim 10 request `POST /api/gate/scan` secara paralel. Hasil yang diharapkan: `200 OK = 1` dan `409 Conflict = 9`.
 
-### 2. Automated Test Suite (PHPUnit)
+Hasil yang diharapkan: `200 OK = 1` dan `409 Conflict = 9`.
+
+### Uji Unit & Feature (PHPUnit)
 ```bash
 cd backend
 php artisan test
 ```
 
-### 3. Uji Mekanisme Retry Coarri
-Untuk menguji retry webhook Coarri, buat tiket dengan isi field `notes` mengandung `SIMULATE_RETRY`, lalu scan masuk tiket tersebut. Mock endpoint `/api/mock/coarri` akan mengembalikan `503` pada percobaan pertama (`RETRYING`) dan `200` pada percobaan kedua (`SUCCESS`, `retry_count = 1`), yang dapat dipantau di `GET /api/integration-logs` atau halaman `/logs`.
+### Simulasi Retry Coarri
+Isi kolom `notes` dengan `SIMULATE_RETRY` saat membuat tiket. Saat tiket di-scan, mock `/api/mock/coarri` mengembalikan `503` pada percobaan pertama (`RETRYING`) dan `200` pada percobaan kedua (`SUCCESS`, `retry_count = 1`). Statusnya bisa dicek di menu `/logs`.
 
-## Verifikasi PWA
+## Catatan Teknis
 
-1. Buka `http://localhost:3000` di Chrome/Edge.
-2. Pada DevTools -> **Application**:
-   - **Manifest** (`manifest.json`) terbaca dengan ikon `192x192` dan `512x512`.
-   - **Service Workers** (`/sw.js`) aktif.
-   - Endpoint `/api/*` di-bypass oleh Service Worker (network-only) agar data tiket tidak stale, sementara aset statis dan App Shell di-cache dengan fallback halaman `/offline` saat jaringan terputus.
-
-## Keputusan Arsitektur & Trade-Off
-
-- **Pessimistic Locking (`lockForUpdate()`)**: Dipilih dibanding optimistic locking agar permintaan scan paralel pada milidetik yang sama langsung mengantre di level baris database (`ticket_code` berindeks unik) dan menolak duplikasi dengan `409 Conflict` tanpa perlu mekanisme retry di sisi client.
-- **Pre-insert `integration_logs` + `afterCommit()`**: Status awal `QUEUED` dicatat dalam transaksi yang sama sebelum job dikirim ke Redis setelah commit (`afterCommit()`), mencegah worker memproses job sebelum data tiket ter-commit ke database.
-- **Nginx + PHP-FPM Multi-Worker (`pm.max_children = 25`)**: Digunakan menggantikan `php artisan serve` agar request paralel benar-benar ditangani secara konkuren oleh worker PHP terpisah saat pengujian race condition.
-- **Next.js API Proxy (`/api/[...path]`)**: Menyatukan origin panggilan frontend ke `/api/*` sehingga bebas masalah CORS saat diakses melalui `localhost` maupun IP lokal untuk uji PWA, sementara port `8000` tetap terbuka langsung untuk pengujian API.
-- **Port Host PostgreSQL `5433`**: Dipetakan ke `5433:5432` agar tidak bentrok dengan instalasi PostgreSQL lokal yang umumnya memakai port `5432`.
-- **QR PNG via GD (`chillerlan/php-qrcode`)**: Menghindari ketergantungan ekstensi `imagick` di image Alpine saat merender QR Code ke DomPDF.
+- **Pessimistic Locking (`lockForUpdate()`)**: Dipakai di dalam `DB::transaction()` pada `GateScanService` agar request paralel mengantre di level baris database. Lebih aman untuk kasus gerbang fisik dibanding optimistic locking yang memaksa client melakukan retry.
+- **Dispatch `afterCommit()`**: Record awal `integration_logs` (`QUEUED`) dibuat sebelum job dikirim ke Redis setelah transaksi commit, sehingga worker tidak pernah membaca data yang belum ter-commit.
+- **Nginx + PHP-FPM (`pm.max_children = 25`)**: Dipakai menggantikan `php artisan serve` agar pengujian paralel benar-benar diproses bersamaan.
+- **Proxy `/api/[...path]` di Next.js**: Menghindari kendala CORS saat diakses lewat browser/PWA, sementara port `8000` tetap dibuka langsung untuk testing API. Service Worker (`sw.js`) sengaja tidak men-cache `/api/*` agar data selalu terbaru.
+- **Port PostgreSQL `5433`**: Di-mapping ke `5433:5432` supaya tidak bentrok jika di host sudah terpasang PostgreSQL lokal pada port `5432`.
